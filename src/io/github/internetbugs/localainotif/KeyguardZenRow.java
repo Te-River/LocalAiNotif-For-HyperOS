@@ -30,6 +30,10 @@ final class KeyguardZenRow {
             if (branch.getInt(row) == 0 && chain.getArg(0) instanceof Boolean enabled) {
                 if (enabled) {
                     nativeZenRows.add(row);
+                    // Reduce interruptions is built on system ZenMode, so the native "Do not disturb"
+                    // branch must stay suppressed while reduce owns the line - otherwise the keyguard
+                    // shows both and the two switches look like one. The module renders its own label
+                    // into NotificationNumStateView instead (SystemUiPrioritySection).
                     if (reduceActive) return chain.proceed(new Object[]{false, chain.getArg(1)});
                 } else {
                     nativeZenRows.remove(row);

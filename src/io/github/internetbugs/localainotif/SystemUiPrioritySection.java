@@ -1704,6 +1704,7 @@ final class SystemUiPrioritySection {
         }
 
         @Override public boolean onPreDraw() {
+            takeOverOfficialDndRow();
             if (!SystemUiReduceInterruptions.lockPillShowing() || getWidth() == 0
                     || !(header.getParent() instanceof ViewGroup stack)
                     || !(stack.getParent() instanceof ViewGroup host)) {
@@ -1753,6 +1754,197 @@ final class SystemUiPrioritySection {
                 removeFloatingLabel();
             }
             return true;
+        }
+
+        // ---------------------------------------------------------------- official DND row takeover
+
+        private ViewGroup labelledRow;
+        private final java.util.List<android.widget.TextView> labelledTexts = new java.util.ArrayList<>();
+        private final java.util.List<CharSequence> labelledTextOriginals = new java.util.ArrayList<>();
+        private final java.util.List<android.widget.ImageView> labelledIcons = new java.util.ArrayList<>();
+        private final java.util.List<android.graphics.drawable.Drawable> labelledIconOriginals =
+                new java.util.ArrayList<>();
+        private final java.util.List<android.widget.TextView> labelledTextSizes = new java.util.ArrayList<>();
+        private final java.util.List<Float> labelledTextSizeOriginals = new java.util.ArrayList<>();
+        private final java.util.List<android.widget.TextView> labelledCompoundTexts =
+                new java.util.ArrayList<>();
+        private final java.util.List<android.graphics.drawable.Drawable[]> labelledCompoundOriginals =
+                new java.util.ArrayList<>();
+
+        /**
+         * Xiaomi renders the keyguard DND line itself, into `NotificationNumStateView`, and hides that
+         * row whenever the notification rows own its band (device log: isCountVisible: false; row
+         * geometry 2162..2222 sits inside the notification band 2070..2275). So instead of drawing a
+         * second label at computed coordinates - which inevitably lands on top of the notification text
+         * or the native DND text - we rewrite that row's own label and icon while it is shown, and draw
+         * nothing while the system hides it. Position, spacing and the notification count stay official.
+         */
+        private void takeOverOfficialDndRow() {
+            View windowRoot = this;
+            while (windowRoot.getParent() instanceof View ancestor) windowRoot = ancestor;
+            ViewGroup officialRow = findNumStateView(windowRoot);
+            boolean showing = SystemUiReduceInterruptions.lockPillShowing()
+                    && officialRow != null && officialRow.isShown() && officialRow.getHeight() > 0;
+            if (showing) {
+                applyRowLabel(officialRow);
+            } else {
+                restoreRowLabel();
+            }
+            hideOwnRow();
+        }
+
+        /** Our injected stack row must never draw: either the official row speaks, or nothing does. */
+        private void hideOwnRow() {
+            if (getVisibility() != INVISIBLE) setVisibility(INVISIBLE);
+            if (header == null) return;
+            android.view.ViewGroup.LayoutParams params = header.getLayoutParams();
+            if (params != null && params.height != 0) {
+                params.height = 0;
+                header.setLayoutParams(params);
+                header.requestLayout();
+            }
+        }
+
+        private void applyRowLabel(ViewGroup row) {
+            if (labelledRow == row && !labelledTexts.isEmpty()) return;
+            restoreRowLabel();
+            labelledRow = row;
+            java.util.List<android.widget.TextView> texts = new java.util.ArrayList<>();
+            java.util.List<android.widget.ImageView> icons = new java.util.ArrayList<>();
+            collectLabels(row, texts, icons);
+            for (android.widget.TextView text : texts) {
+                labelledTexts.add(text);
+                labelledTextOriginals.add(text.getText());
+                text.setText(label);
+                // Xiaomi's own glyph lives inside an (often invisible) LinearLayout sibling, so the
+                // module's glyph is attached to this very label as a compound drawable: the official
+                // row then lays icon and text out itself, at its own spacing.
+                labelledCompoundTexts.add(text);
+                labelledCompoundOriginals.add(text.getCompoundDrawablesRelative());
+                // The released pill lives inside the notification stack, which HyperOS scales up (~1.34x
+                // on this keyguard) when the stack holds little content; Xiaomi's DND row is drawn
+                // unscaled. Applying the same factor keeps this label visually identical to v2.3.0:
+                // 14sp/15.5dp/5.5dp x 1.34.
+                float density = getResources().getDisplayMetrics().density;
+                labelledTextSizes.add(text);
+                labelledTextSizeOriginals.add(text.getTextSize());
+                text.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 18.5f);
+                text.setCompoundDrawablePadding(Math.round(7.4f * density));
+                text.setCompoundDrawablesRelative(
+                        new ReduceModeIconDrawable(Math.round(20.5f * density)), null, null, null);
+            }
+            for (android.widget.ImageView icon : icons) {
+                labelledIcons.add(icon);
+                labelledIconOriginals.add(icon.getDrawable());
+                icon.setImageDrawable(new ReduceModeIconDrawable(Math.round(15.5f * getResources().getDisplayMetrics().density)));
+            }
+        }
+
+        /** Collects the DND label text (short, digit-free) and the glyph next to it. Never reads logs. */
+        private static void collectLabels(ViewGroup group, java.util.List<android.widget.TextView> texts,
+                java.util.List<android.widget.ImageView> icons) {
+            for (int i = 0; i < group.getChildCount(); i++) {
+                View child = group.getChildAt(i);
+                if (child == null || child.getVisibility() != VISIBLE) continue;
+                if (child instanceof android.widget.TextView text) {
+                    CharSequence value = text.getText();
+                    String plain = value == null ? "" : value.toString().trim();
+                    boolean digit = false;
+                    for (int c = 0; c < plain.length() && !digit; c++) digit = Character.isDigit(plain.charAt(c));
+                    if (!plain.isEmpty() && plain.length() <= 6 && !digit) texts.add(text);
+                } else if (child instanceof android.widget.ImageView icon) {
+                    icons.add(icon);
+                } else if (child instanceof ViewGroup nested) {
+                    collectLabels(nested, texts, icons);
+                }
+            }
+        }
+
+        private void restoreRowLabel() {
+            for (int i = 0; i < labelledTextSizes.size(); i++) {
+                try {
+                    labelledTextSizes.get(i).setTextSize(
+                            android.util.TypedValue.COMPLEX_UNIT_PX, labelledTextSizeOriginals.get(i));
+                } catch (Throwable ignored) {
+                }
+            }
+            labelledTextSizes.clear();
+            labelledTextSizeOriginals.clear();
+            for (int i = 0; i < labelledCompoundTexts.size(); i++) {
+                try {
+                    labelledCompoundTexts.get(i).setCompoundDrawablesRelative(
+                            labelledCompoundOriginals.get(i)[0], null, null, null);
+                } catch (Throwable ignored) {
+                }
+            }
+            labelledCompoundTexts.clear();
+            labelledCompoundOriginals.clear();
+            for (int i = 0; i < labelledIcons.size(); i++) {
+                try {
+                    labelledIcons.get(i).setImageDrawable(labelledIconOriginals.get(i));
+                } catch (Throwable ignored) {
+                }
+            }
+            for (int i = 0; i < labelledTexts.size(); i++) {
+                try {
+                    labelledTexts.get(i).setText(labelledTextOriginals.get(i));
+                } catch (Throwable ignored) {
+                }
+            }
+            labelledIcons.clear();
+            labelledIconOriginals.clear();
+            labelledTexts.clear();
+            labelledTextOriginals.clear();
+            labelledRow = null;
+        }
+
+        private static ViewGroup findNumStateView(View view) {
+            if (view == null) return null;
+            if (view instanceof ViewGroup group
+                    && view.getClass().getName().endsWith(".NotificationNumStateView")) {
+                return group;
+            }
+            if (view instanceof ViewGroup group) {
+                for (int i = 0; i < group.getChildCount(); i++) {
+                    ViewGroup found = findNumStateView(group.getChildAt(i));
+                    if (found != null) return found;
+                }
+            }
+            return null;
+        }
+
+        /** Our \"reduce interruptions\" glyph, shown in place of the system moon icon. */
+        private static final class ReduceModeIconDrawable extends android.graphics.drawable.Drawable {
+            private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+            private final Path path = new Path();
+            private final int sizePx;
+
+            ReduceModeIconDrawable(int sizePx) {
+                this.sizePx = sizePx > 0 ? sizePx : 44;
+                paint.setColor(0xF2FFFFFF);
+                paint.setStyle(Paint.Style.FILL);
+            }
+
+            @Override public int getIntrinsicWidth() { return sizePx; }
+
+            @Override public int getIntrinsicHeight() { return sizePx; }
+
+            @Override public void draw(Canvas canvas) {
+                android.graphics.Rect bounds = getBounds();
+                float size = Math.min(bounds.width(), bounds.height());
+                if (size <= 0f) return;
+                float left = bounds.left + (bounds.width() - size) / 2f;
+                float top = bounds.top + (bounds.height() - size) / 2f;
+                ReduceInterruptions.drawAppleIntelMono(canvas, left, top, size, paint, 1.78f, path);
+            }
+
+            @Override public void setAlpha(int alpha) { paint.setAlpha(alpha); }
+
+            @Override public void setColorFilter(android.graphics.ColorFilter filter) {
+                paint.setColorFilter(filter);
+            }
+
+            @Override public int getOpacity() { return android.graphics.PixelFormat.TRANSLUCENT; }
         }
 
         private void mapToHost(View source, ViewGroup host, float left, float top, float right, float bottom) {
